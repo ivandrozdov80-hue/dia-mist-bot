@@ -176,14 +176,9 @@ def run_bot():
                         # gs.ensure_guest_in_sheet(user_id, guest)
 
                         # ============================================================
-                        # 4. ПОЛУЧАЕМ СВЕЖИЕ ДАННЫЕ ГОСТЯ (БЕЗ СИНХРОНИЗАЦИИ В КАЖДОМ СООБЩЕНИИ)
+                        # 4. ПОЛУЧАЕМ СВЕЖИЕ ДАННЫЕ ГОСТЯ
                         # ============================================================
                         guest = db.get_guest(user_id)
-                        
-                        # Синхронизация убрана – она выполняется один раз при старте
-                        # sheet_data = gs.get_guest_data_from_sheet(user_id)
-                        # if sheet_data:
-                        #     ...
                         
                         agreement_given = db.get_guest_column_value(guest, 'agreement_given')
                         has_phone = bool(db.get_guest_column_value(guest, 'phone'))
@@ -293,7 +288,17 @@ def run_bot():
                                 birth = message
                                 db.update_guest(user_id, birth=birth, registration_step=3)
                                 gs.update_guest_sheet(user_id, birth=birth, registration_step=3)
+                                
+                                # Начисляем +1 визит при завершении регистрации
                                 guest = db.get_guest(user_id)
+                                current_visits = int(db.get_guest_column_value(guest, 'visits')) if guest else 0
+                                if current_visits == 0:
+                                    new_visits = 1
+                                    new_visits_in_cycle = 1
+                                    new_level = utils.get_level_by_visits(new_visits)
+                                    db.update_guest(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+                                    gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+                                
                                 send_func(
                                     user_id,
                                     f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -309,7 +314,17 @@ def run_bot():
                             elif message.lower() in ('пропустить', 'skip', 'нет'):
                                 db.update_guest(user_id, registration_step=3)
                                 gs.update_guest_sheet(user_id, registration_step=3)
+                                
+                                # Начисляем +1 визит при завершении регистрации
                                 guest = db.get_guest(user_id)
+                                current_visits = int(db.get_guest_column_value(guest, 'visits')) if guest else 0
+                                if current_visits == 0:
+                                    new_visits = 1
+                                    new_visits_in_cycle = 1
+                                    new_level = utils.get_level_by_visits(new_visits)
+                                    db.update_guest(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+                                    gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+                                
                                 send_func(
                                     user_id,
                                     "🎂 Хорошо, не скажешь дату — не скажешь.\n"

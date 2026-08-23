@@ -170,20 +170,26 @@ def get_agreement_keyboard():
 
 
 def _complete_registration(user_id, send_func):
-    """Внутренняя функция для завершения регистрации: начисляет бонусы и показывает меню."""
+    """Внутренняя функция для завершения регистрации: начисляет +1 визит и показывает меню."""
     guest = db.get_guest(user_id)
     current_visits = int(db.get_guest_column_value(guest, 'visits')) if guest else 0
     
     if current_visits == 0:
+        # Начисляем +1 визит
         new_visits = 1
         new_visits_in_cycle = 1
         new_level = utils.get_level_by_visits(new_visits)
+        
         db.cursor.execute(
             "UPDATE guests SET visits=?, visits_in_cycle=?, level=?, updated_at=? WHERE vk_id=?",
             (new_visits, new_visits_in_cycle, new_level, datetime.now().isoformat(), user_id)
         )
         db.conn.commit()
+        
+        # Обновляем Google Sheets
         gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+        
+        # Отправляем бонусное сообщение
         send_func(user_id, random.choice(BONUS_MESSAGES), keyboard=kb.get_main_keyboard())
     else:
         send_func(
