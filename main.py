@@ -31,6 +31,34 @@ from handlers_modules.registration import (
 scheduler_started = False
 _last_msg_time = {}
 
+
+def sync_all_from_sheets():
+    """
+    Выполняется один раз при старте бота.
+    Загружает данные из Google Sheets в локальную базу (SQLite).
+    Это нужно, чтобы при первом сообщении бот не делал лишних запросов к API.
+    """
+    try:
+        guests = db.get_all_guests()
+        for guest in guests:
+            vk_id = guest[0]
+            data = gs.get_guest_data_from_sheet(vk_id)
+            if not data:
+                continue
+            # Восстанавливаем телефон
+            if not db.get_guest_column_value(guest, 'phone') and data['phone']:
+                db.update_guest(vk_id, phone=data['phone'])
+            # Восстанавливаем дату рождения
+            if not db.get_guest_column_value(guest, 'birth') and data['birth']:
+                db.update_guest(vk_id, birth=data['birth'])
+            # Восстанавливаем согласие
+            if db.get_guest_column_value(guest, 'agreement_given') == 0 and data['agreement'] == 1:
+                db.update_guest(vk_id, agreement_given=1)
+        logger.info("✅ Синхронизация с Google Sheets выполнена при старте")
+    except Exception as e:
+        logger.error(f"Ошибка синхронизации: {e}")
+
+
 def run_bot():
     global scheduler_started
     while True:
@@ -43,6 +71,9 @@ def run_bot():
             vk.users.get(user_ids=1)
 
             logger.info("✅ Джинн запущен, Господин! Жду сообщений...")
+
+            # Один раз при старте синхронизируем данные из Google Sheets
+            sync_all_from_sheets()
 
             def send_func(uid, txt, attachment=None, keyboard=None):
                 return handlers.send_message(vk, uid, txt, attachment, keyboard)
@@ -127,38 +158,23 @@ def run_bot():
                             continue
 
                         # ============================================================
-                        # 3. ОБНОВЛЯЕМ АКТИВНОСТЬ
+                        # 3. ОБНОВЛЯЕМ АКТИВНОСТЬ (БЕЗ ЛИШНИХ ЗАПРОСОВ К GOOGLE)
                         # ============================================================
                         db.update_activity(user_id)
-                        now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-                        gs.update_guest_sheet(user_id, last_activity=now_str)
-                        gs.ensure_guest_in_sheet(user_id, guest)
+                        # Убрали лишние запросы к Google Sheets – они замедляют бота
+                        # gs.update_guest_sheet(user_id, last_activity=now_str)
+                        # gs.ensure_guest_in_sheet(user_id, guest)
 
                         # ============================================================
-                        # 4. ПОЛУЧАЕМ СВЕЖИЕ ДАННЫЕ ГОСТЯ И СИНХРОНИЗИРУЕМ С GOOGLE SHEETS
+                        # 4. ПОЛУЧАЕМ СВЕЖИЕ ДАННЫЕ ГОСТЯ (БЕЗ СИНХРОНИЗАЦИИ В КАЖДОМ СООБЩЕНИИ)
                         # ============================================================
                         guest = db.get_guest(user_id)
                         
-                        # === СИНХРОНИЗАЦИЯ С GOOGLE SHEETS ===
-                        sheet_data = gs.get_guest_data_from_sheet(user_id)
-                        if sheet_data:
-                            # Если в Google Sheets есть телефон, а в SQLite нет — обновляем
-                            if not db.get_guest_column_value(guest, 'phone') and sheet_data['phone']:
-                                db.update_guest(user_id, phone=sheet_data['phone'])
-                                logger.info(f"🔄 Синхронизирован телефон из Google Sheets для {user_id}")
-                            
-                            # Если в Google Sheets есть дата рождения, а в SQLite нет — обновляем
-                            if not db.get_guest_column_value(guest, 'birth') and sheet_data['birth']:
-                                db.update_guest(user_id, birth=sheet_data['birth'])
-                                logger.info(f"🔄 Синхронизирована дата рождения из Google Sheets для {user_id}")
-                            
-                            # Если в Google Sheets согласие = 1, а в SQLite 0 — обновляем
-                            if db.get_guest_column_value(guest, 'agreement_given') == 0 and sheet_data['agreement'] == 1:
-                                db.update_guest(user_id, agreement_given=1)
-                                logger.info(f"🔄 Синхронизировано согласие из Google Sheets для {user_id}")
+                        # Синхронизация убрана – она выполняется один раз при старте
+                        # sheet_data = gs.get_guest_data_from_sheet(user_id)
+                        # if sheet_data:
+                        #     ...
                         
-                        # === После синхронизации снова получаем свежие данные ===
-                        guest = db.get_guest(user_id)
                         agreement_given = db.get_guest_column_value(guest, 'agreement_given')
                         has_phone = bool(db.get_guest_column_value(guest, 'phone'))
                         has_birth = bool(db.get_guest_column_value(guest, 'birth'))
@@ -308,12 +324,7 @@ def run_bot():
                                 continue
 
                         # ============================================================
-                        # 10. ЕСЛИ НЕТ ДАТЫ, НО reg_step УЖЕ 3 (гость пропустил) — можно не трогать
-                        # ============================================================
-                        # (этот блок не нужен, так как выше уже обработали)
-
-                        # ============================================================
-                        # 11. ОБРАБОТКА РЕГИСТРАЦИИ (если шаг < 3, но телефон уже есть)
+                        # 10. ОБРАБОТКА РЕГИСТРАЦИИ (если шаг < 3, но телефон уже есть)
                         # ============================================================
                         if reg_step < 3 and has_phone:
                             if handle_registration_step(vk, user_id, guest, message, send_func):
@@ -321,7 +332,7 @@ def run_bot():
                                 continue
 
                         # ============================================================
-                        # 12. ГЛАВНОЕ МЕНЮ
+                        # 11. ГЛАВНОЕ МЕНЮ
                         # ============================================================
                         guest = db.get_guest(user_id)
                         handlers.handle_main_menu(vk, user_id, guest, message, send_func)
