@@ -36,15 +36,25 @@ def sync_all_from_sheets():
     """
     Выполняется один раз при старте бота.
     Загружает данные из Google Sheets в локальную базу (SQLite).
-    Это нужно, чтобы при первом сообщении бот не делал лишних запросов к API.
+    Использует один пакетный запрос, чтобы не превысить лимит API.
     """
     try:
         guests = db.get_all_guests()
+        if not guests:
+            return
+        
+        # Получаем все данные из Google Sheets одним запросом
+        data_map = gs.get_all_guests_data()
+        if not data_map:
+            logger.warning("⚠️ Не удалось получить данные из Google Sheets")
+            return
+        
         for guest in guests:
             vk_id = guest[0]
-            data = gs.get_guest_data_from_sheet(vk_id)
+            data = data_map.get(vk_id)
             if not data:
                 continue
+            
             # Восстанавливаем телефон
             if not db.get_guest_column_value(guest, 'phone') and data['phone']:
                 db.update_guest(vk_id, phone=data['phone'])
