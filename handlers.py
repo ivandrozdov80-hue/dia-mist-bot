@@ -35,7 +35,6 @@ from handlers_modules.greetings import handle_greeting, handle_emoji_short, hand
 from handlers_modules.promo import handle_promo
 from handlers_modules.help import handle_help
 from handlers_modules.utils import update_command_count, update_raffle_participation
-# Убрали ошибочный импорт handle_review_response
 
 
 def send_message(vk, user_id, text, attachment=None, keyboard=None):
@@ -61,8 +60,6 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
     # ===== СМАЙЛИКИ =====
     if handle_emoji_short(user_id, message, send_func):
         return True
-
-    # ===== ОТЗЫВЫ (больше не обрабатываем как кнопку, она в меню) =====
 
     # ============================================================
     # АДМИН-МЕНЮ (кнопка)
@@ -192,6 +189,12 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
     if message == '🔙 Назад':
         send_func(user_id, "Главное меню:", keyboard=kb.get_main_keyboard(user_id))
         return True
+
+    # ============================================================
+    # КНОПКА "🔥 ЗАСЧИТАТЬ КАЛЬЯН"
+    # ============================================================
+    if message == '🔥 Засчитать кальян':
+        return handle_visit_request(vk, user_id, guest, message, send_func)
 
     # ============================================================
     # УЧАСТИЕ В РОЗЫГРЫШЕ
@@ -393,8 +396,8 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
         )
         return True
 
-        # ============================================================
-    # КНОПКА "ЧАТ"
+    # ============================================================
+    # КНОПКА "СОЗДАТЕЛЬ" (заменена на "ЧАТ")
     # ============================================================
     if message == '💬 Чат':
         text = (
@@ -405,9 +408,9 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
             "Это отличная идея! 😊\n\n"
             "👉 Напиши мне напрямую в личные сообщения:\n"
             "https://vk.com/im?sel=57703251\n\n"
-            "Или звони нам по телефону:\n"
+            "Или звони по телефону:\n"
             "+7 909 727 68 37\n\n"
-            "Мы всегда на связи! 📱\n"
+            "Я всегда на связи! 📱\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━"
         )
         send_func(user_id, text, keyboard=kb.get_main_keyboard(user_id))

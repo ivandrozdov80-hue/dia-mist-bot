@@ -20,23 +20,26 @@ def get_main_keyboard(user_id=None):
     """
     keyboard = VkKeyboard(one_time=False)
     
-    # Ряд 1: Профиль, Визит, Акции
+    # Ряд 1: 🔥 Засчитать кальян (самая главная, на всю ширину)
+    keyboard.add_button('🔥 Засчитать кальян', color=VkKeyboardColor.POSITIVE)
+    keyboard.add_line()
+    
+    # Ряд 2: Профиль, Акции
     keyboard.add_button('👤 Профиль', color=VkKeyboardColor.PRIMARY)
-    keyboard.add_button('✅ Визит', color=VkKeyboardColor.POSITIVE)
     keyboard.add_button('🔥 Акции', color=VkKeyboardColor.SECONDARY)
     keyboard.add_line()
     
-    # Ряд 2: Мастер/Бронь, Розыгрыш
+    # Ряд 3: Мастер/Бронь, Розыгрыш
     keyboard.add_button('🤵 Мастер/Бронь', color=VkKeyboardColor.SECONDARY)
     keyboard.add_button('🎁 Розыгрыш', color=VkKeyboardColor.PRIMARY)
     keyboard.add_line()
     
-    # Ряд 3: Отзывы, Чат, Помощь
+    # Ряд 4: Отзывы, Чат, Помощь
     keyboard.add_button('⭐ Отзывы', color=VkKeyboardColor.SECONDARY)
     keyboard.add_button('💬 Чат', color=VkKeyboardColor.SECONDARY)
     keyboard.add_button('❓ Помощь', color=VkKeyboardColor.SECONDARY)
     
-    # Ряд 4 (только для администраторов)
+    # Ряд 5 (только для администраторов)
     if user_id in ADMIN_IDS:
         keyboard.add_line()
         keyboard.add_button('📊 Админ-меню', color=VkKeyboardColor.PRIMARY)
