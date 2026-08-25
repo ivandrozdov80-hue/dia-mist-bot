@@ -11,6 +11,7 @@ import google_sheets as gs
 import handlers
 import scheduler
 import keyboards as kb
+import utils  # ← ДОБАВЛЕН ИМПОРТ UTILS
 
 from handlers_modules import (
     handle_admin_newvisit,
@@ -25,7 +26,8 @@ from handlers_modules.registration import (
     AGREEMENT_TEXT_OLD,
     AGREEMENT_TEXT_NEW,
     PHONE_REQUEST_MESSAGES,
-    handle_registration_step
+    handle_registration_step,
+    _complete_registration  # ← ДОБАВЛЕН ИМПОРТ
 )
 
 scheduler_started = False
@@ -196,16 +198,8 @@ def run_bot():
                                 db.update_guest(user_id, birth=birth, registration_step=3)
                                 gs.update_guest_sheet(user_id, birth=birth, registration_step=3)
                                 guest = db.get_guest(user_id)
-                                send_func(
-                                    user_id,
-                                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                                    f"🎂 ДЕНЬ РОЖДЕНИЯ СОХРАНЁН!\n"
-                                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                                    f"Отлично! Записал: {birth}\n"
-                                    f"Теперь подарок точно найдёт своего хозяина! 😎\n"
-                                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━",
-                                    keyboard=kb.get_main_keyboard(user_id)
-                                )
+                                # Вызываем завершение регистрации (начисляет +1 визит)
+                                _complete_registration(user_id, send_func)
                             else:
                                 send_func(
                                     user_id,
@@ -288,52 +282,15 @@ def run_bot():
                                 birth = message
                                 db.update_guest(user_id, birth=birth, registration_step=3)
                                 gs.update_guest_sheet(user_id, birth=birth, registration_step=3)
-                                
-                                # Начисляем +1 визит при завершении регистрации
-                                guest = db.get_guest(user_id)
-                                current_visits = int(db.get_guest_column_value(guest, 'visits')) if guest else 0
-                                if current_visits == 0:
-                                    new_visits = 1
-                                    new_visits_in_cycle = 1
-                                    new_level = utils.get_level_by_visits(new_visits)
-                                    db.update_guest(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
-                                    gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
-                                    send_func(user_id, random.choice(BONUS_MESSAGES), keyboard=kb.get_main_keyboard(user_id))
-                                
-                                send_func(
-                                    user_id,
-                                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                                    f"🎂 ДАТА СОХРАНЕНА!\n"
-                                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-                                    f"Запомним: {birth}.\n"
-                                    f"В твой день рождения мы подарим тебе подарок! 🎁\n"
-                                    f"━━━━━━━━━━━━━━━━━━━━━━━━━━",
-                                    keyboard=kb.get_main_keyboard(user_id)
-                                )
+                                # Вызываем завершение регистрации (начисляет +1 визит)
+                                _complete_registration(user_id, send_func)
                                 continue
                             # Проверяем, не хочет ли гость пропустить
                             elif message.lower() in ('пропустить', 'skip', 'нет'):
                                 db.update_guest(user_id, registration_step=3)
                                 gs.update_guest_sheet(user_id, registration_step=3)
-                                
-                                # Начисляем +1 визит при завершении регистрации
-                                guest = db.get_guest(user_id)
-                                current_visits = int(db.get_guest_column_value(guest, 'visits')) if guest else 0
-                                if current_visits == 0:
-                                    new_visits = 1
-                                    new_visits_in_cycle = 1
-                                    new_level = utils.get_level_by_visits(new_visits)
-                                    db.update_guest(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
-                                    gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
-                                    send_func(user_id, random.choice(BONUS_MESSAGES), keyboard=kb.get_main_keyboard(user_id))
-                                
-                                send_func(
-                                    user_id,
-                                    "🎂 Хорошо, не скажешь дату — не скажешь.\n"
-                                    "Но если вдруг захочешь подарок, я буду ждать 👀\n\n"
-                                    "💡 Если передумаешь, напиши: /birth 15.05.1999",
-                                    keyboard=kb.get_main_keyboard(user_id)
-                                )
+                                # Вызываем завершение регистрации (начисляет +1 визит)
+                                _complete_registration(user_id, send_func)
                                 continue
                             else:
                                 # Если это не дата и не 'пропустить', отправляем запрос
@@ -370,7 +327,7 @@ def run_bot():
                         traceback.print_exc()
 
         except Exception as e:
-            logger.error(f"Ошибка подключения到VK: {e}")
+            logger.error(f"Ошибка подключения к VK: {e}")
             logger.info("🔄 Переподключение через 10 секунд...")
             time.sleep(10)
             continue
