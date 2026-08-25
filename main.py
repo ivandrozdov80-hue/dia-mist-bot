@@ -298,6 +298,7 @@ def run_bot():
                                     new_level = utils.get_level_by_visits(new_visits)
                                     db.update_guest(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
                                     gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+                                    send_func(user_id, random.choice(BONUS_MESSAGES), keyboard=kb.get_main_keyboard(user_id))
                                 
                                 send_func(
                                     user_id,
@@ -324,6 +325,7 @@ def run_bot():
                                     new_level = utils.get_level_by_visits(new_visits)
                                     db.update_guest(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
                                     gs.update_guest_sheet(user_id, visits=new_visits, visits_in_cycle=new_visits_in_cycle, level=new_level)
+                                    send_func(user_id, random.choice(BONUS_MESSAGES), keyboard=kb.get_main_keyboard(user_id))
                                 
                                 send_func(
                                     user_id,
@@ -368,7 +370,7 @@ def run_bot():
                         traceback.print_exc()
 
         except Exception as e:
-            logger.error(f"Ошибка подключения к VK: {e}")
+            logger.error(f"Ошибка подключения到VK: {e}")
             logger.info("🔄 Переподключение через 10 секунд...")
             time.sleep(10)
             continue
