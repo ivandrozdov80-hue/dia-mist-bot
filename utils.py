@@ -2,7 +2,8 @@
 """
 Утилиты для работы с визитами, уровнями и QR-кодами.
 """
-import random
+import secrets
+import sqlite3
 import qrcode
 from io import BytesIO
 from datetime import datetime
@@ -38,9 +39,15 @@ def generate_visit_code(guest_id):
     Returns:
         int: Сгенерированный код
     """
-    code = random.randint(100000, 999999)
-    db.add_code(code, guest_id)
-    return code
+    for _ in range(10):
+        code = secrets.randbelow(900000) + 100000
+        try:
+            db.add_code(code, guest_id)
+            return code
+        except sqlite3.IntegrityError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+                raise
+    raise RuntimeError("Не удалось выбрать свободный код визита")
 
 
 def create_qr_image(code):
@@ -74,84 +81,59 @@ def apply_visit(user_id, code=None, send_message_func=None):
         tuple or None: (new_visits, new_level, level_name, promo_line, reached_six, free_used)
         или None в случае ошибки
     """
-    guest = db.get_guest(user_id)
-    if not guest:
-        logger.error(f"Гость {user_id} не найден при попытке засчитать визит")
+    error = None
+    with db.conn:
+        # Keep code redemption, bonus consumption and visit credit in one transaction.
+        db.conn.execute("BEGIN IMMEDIATE")
+        guest = db.get_guest(user_id)
+        if not guest:
+            logger.warning("Гость не найден при подтверждении визита")
+            return None
+        if code is not None:
+            row = db.get_valid_code(code)
+            if not row:
+                error = "❌ Неверный или просроченный код."
+            elif row[1] != user_id:
+                error = "😤 Этот код не для тебя!"
+            else:
+                db.conn.execute("UPDATE visit_codes SET used=1 WHERE code=?", (code,))
+
+        if not error:
+            now = datetime.now()
+            new_visits = (guest["visits"] or 0) + 1
+            new_level = get_level_by_visits(new_visits)
+            free_used = guest["free_visit_available"] == 1
+            cycle = 0 if free_used else (guest["visits_in_cycle"] or 0) + 1
+            reached_six = cycle >= FREE_HOOKAH_VISITS
+            if reached_six:
+                cycle = 0
+            db.conn.execute("""
+                UPDATE guests SET visits=?, level=?, updated_at=?,
+                    visits_in_cycle=?, free_visit_available=?,
+                    free_visits_used=coalesce(free_visits_used,0)+?,
+                    cycles_completed=coalesce(cycles_completed,0)+?
+                WHERE vk_id=?
+            """, (new_visits, new_level, now.isoformat(), cycle, int(reached_six),
+                  int(free_used), int(reached_six), user_id))
+
+    if error:
+        if send_message_func:
+            send_message_func(user_id, error)
         return None
 
-    visits = int(guest[5]) if guest[5] is not None else 0
-    free_visits_used = int(guest[19]) if len(guest) > 19 and guest[19] is not None else 0
-    cycles_completed = int(guest[20]) if len(guest) > 20 and guest[20] is not None else 0
-
-    # Проверка кода (если передан)
-    if code is not None:
-        row = db.get_valid_code(code)
-        if not row:
-            if send_message_func:
-                send_message_func(user_id, "❌ Неверный или просроченный код.")
-            return None
-        if row[1] != user_id:
-            if send_message_func:
-                send_message_func(user_id, "😤 Этот код не для тебя!")
-            return None
-
-    free_used = db.use_free_visit(user_id)
-    
-    # Обновляем визиты
-    new_visits = visits + 1
-    new_level = get_level_by_visits(new_visits)
-    
-    db.cursor.execute(
-        "UPDATE guests SET visits=?, level=?, updated_at=? WHERE vk_id=?",
-        (new_visits, new_level, datetime.now().isoformat(), user_id)
-    )
-    db.conn.commit()
-    
-    if code is not None:
-        db.mark_code_used(code)
-    
-    now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-    level_name = LEVEL_NAMES.get(new_level, "Новичок")
-    
-    if free_used:
-        # Бесплатный визит использован — сбрасываем цикл
-        gs.update_guest_sheet(
-            user_id,
-            visits=new_visits,
-            level=new_level,
-            free_visit_available=0,
-            visits_in_cycle=0,
-            updated_at=now_str
-        )
-        db.update_guest(user_id, free_visits_used=free_visits_used + 1)
-        
-        promo_line = f"🔥 Следующий бесплатный кальян: 0/{FREE_HOOKAH_VISITS} визитов"
-        reached_six = False
-        
-        return (new_visits, new_level, level_name, promo_line, reached_six, True)
-    
-    # Обычный визит
-    reached_six = db.increment_cycle(user_id)
-    cycle_info = db.get_cycle_info(user_id)
-    visits_in_cycle, free_available = cycle_info
-    
     gs.update_guest_sheet(
         user_id,
         visits=new_visits,
         level=new_level,
-        visits_in_cycle=visits_in_cycle,
-        free_visit_available=free_available,
-        updated_at=now_str
+        visits_in_cycle=cycle,
+        free_visit_available=int(reached_six),
+        updated_at=now.strftime("%d.%m.%Y %H:%M:%S")
     )
-    
     if reached_six:
-        db.update_guest(user_id, cycles_completed=cycles_completed + 1)
-    
-    if free_available == 1:
         promo_line = "🎁 Ты накопил на бесплатный кальян! Следующий визит – бесплатный!"
     else:
-        remaining = FREE_HOOKAH_VISITS - visits_in_cycle
-        promo_line = f"🔥 Бесплатный кальян: {visits_in_cycle}/{FREE_HOOKAH_VISITS} визитов (осталось {remaining})"
-    
-    # Исправлено: убрал лишний элемент (было 7, стало 6)
-    return (new_visits, new_level, level_name, promo_line, reached_six, False)
+        remaining = FREE_HOOKAH_VISITS - cycle
+        promo_line = f"🔥 Следующий бесплатный кальян: {cycle}/{FREE_HOOKAH_VISITS} визитов (осталось {remaining})"
+
+    level_name = LEVEL_NAMES.get(new_level, "Новичок")
+    return (new_visits, new_level, level_name, promo_line, reached_six, free_used)

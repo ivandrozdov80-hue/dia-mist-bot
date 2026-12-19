@@ -6,12 +6,25 @@ import re
 from datetime import datetime
 from vk_api.longpoll import VkLongPoll, VkEventType
 from config import VK_TOKEN, logger, MAX_MESSAGE_LENGTH
+# При первом размещении панель создаёт каталог для загрузки SQLite после сборки.
+if __name__ == "__main__":
+    from pathlib import Path
+    import os
+    folder = Path(os.getenv("DATA_DIR") or Path(__file__).resolve().parent / "data")
+    db_file = folder / "bot_data.db"
+    if not db_file.is_file():
+        logger.info("Ожидаю загрузку восстановленной SQLite в %s", db_file)
+        for _ in range(300):
+            time.sleep(2)
+            if db_file.is_file() and db_file.stat().st_size:
+                time.sleep(2)
+                break
+
 import database as db
 import google_sheets as gs
 import handlers
 import scheduler
 import keyboards as kb
-import utils  # ← ДОБАВЛЕН ИМПОРТ UTILS
 
 from handlers_modules import (
     handle_admin_newvisit,
@@ -27,7 +40,7 @@ from handlers_modules.registration import (
     AGREEMENT_TEXT_NEW,
     PHONE_REQUEST_MESSAGES,
     handle_registration_step,
-    _complete_registration  # ← ДОБАВЛЕН ИМПОРТ
+    _complete_registration
 )
 
 scheduler_started = False
@@ -66,13 +79,19 @@ def sync_all_from_sheets():
             # Восстанавливаем согласие
             if db.get_guest_column_value(guest, 'agreement_given') == 0 and data['agreement'] == 1:
                 db.update_guest(vk_id, agreement_given=1)
-        logger.info("✅ Синхронизация с Google Sheets выполнена при старте")
+        matched = sum(g[0] in data_map for g in guests)
+        logger.info("Google Sheets: найдено совпадений по VK ID %d из %d", matched, len(guests))
     except Exception as e:
-        logger.error(f"Ошибка синхронизации: {e}")
+        logger.error("Ошибка синхронизации Google Sheets (%s)", type(e).__name__)
 
 
 def run_bot():
     global scheduler_started
+    counts = db.conn.execute(
+        "SELECT count(*), coalesce(sum(visits), 0), coalesce(sum(free_visit_available), 0) FROM guests"
+    ).fetchone()
+    logger.info("SQLite %s | гостей %d | визитов %d | бонусов %d",
+                db.conn.execute("PRAGMA database_list").fetchone()[2], *counts)
     while True:
         try:
             logger.info("🔄 Подключение к VK...")
@@ -80,25 +99,22 @@ def run_bot():
             vk = vk_session.get_api()
             longpoll = VkLongPoll(vk_session)
 
-            vk.users.get(user_ids=1)
-
-            logger.info("✅ Джинн запущен, Господин! Жду сообщений...")
-
-            # Один раз при старте синхронизируем данные из Google Sheets
-            sync_all_from_sheets()
+            logger.info("VK Long Poll подключён")
 
             def send_func(uid, txt, attachment=None, keyboard=None):
                 return handlers.send_message(vk, uid, txt, attachment, keyboard)
 
             if not scheduler_started:
+                sync_all_from_sheets()
                 scheduler.start_scheduler(vk, send_func)
                 scheduler_started = True
 
+            logger.info("Бот готов принимать сообщения")
             for event in longpoll.listen():
                 if event.type == VkEventType.MESSAGE_NEW and event.to_me:
                     try:
                         user_id = event.user_id
-                        message = event.text.strip()
+                        message = (event.text or "").strip()
 
                         now = time.time()
                         if user_id in _last_msg_time:
@@ -187,12 +203,11 @@ def run_bot():
                         has_birth = bool(db.get_guest_column_value(guest, 'birth'))
                         reg_step = db.get_guest_column_value(guest, 'registration_step')
 
-                        logger.info(f"📊 Статус: user={user_id}, agreement={agreement_given}, phone={has_phone}, birth={has_birth}, reg_step={reg_step}")
 
                         # ============================================================
                         # 5. ОБРАБОТКА КОМАНДЫ /birth (вручную)
                         # ============================================================
-                        if message.lower().startswith('/birth '):
+                        if agreement_given == 1 and has_phone and message.lower().startswith('/birth '):
                             birth = message[7:].strip()
                             if re.match(r'^\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})$', birth):
                                 db.update_guest(user_id, birth=birth, registration_step=3)
@@ -223,6 +238,8 @@ def run_bot():
                             guest = db.get_guest(user_id)
                             
                             if not db.get_guest_column_value(guest, 'phone'):
+                                db.update_guest(user_id, registration_step=1)
+                                gs.update_guest_sheet(user_id, registration_step=1)
                                 phone_text = random.choice(PHONE_REQUEST_MESSAGES)
                                 send_func(user_id, phone_text, keyboard=None)
                             else:
@@ -322,12 +339,10 @@ def run_bot():
                         handlers.handle_main_menu(vk, user_id, guest, message, send_func)
 
                     except Exception as e:
-                        logger.error(f"Ошибка при обработке сообщения: {e}")
-                        import traceback
-                        traceback.print_exc()
+                        logger.error("Ошибка обработки сообщения (%s)", type(e).__name__)
 
         except Exception as e:
-            logger.error(f"Ошибка подключения к VK: {e}")
+            logger.error("Ошибка VK (%s, код %s)", type(e).__name__, getattr(e, "code", "—"))
             logger.info("🔄 Переподключение через 10 секунд...")
             time.sleep(10)
             continue

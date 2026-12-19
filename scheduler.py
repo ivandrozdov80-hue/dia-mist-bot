@@ -67,43 +67,39 @@ def weekly_raffle(vk, send_func):
     logger.info(f"✅ Новый розыгрыш создан с призом: {new_prize}")
 
 
+def init_reminders():
+    with db.conn:
+        db.conn.execute("""
+            CREATE TABLE IF NOT EXISTS reminder_start (
+                id INTEGER PRIMARY KEY CHECK(id=1), started_at TEXT NOT NULL
+            )
+        """)
+        db.conn.execute("INSERT OR IGNORE INTO reminder_start VALUES (1, ?)",
+                        (datetime.now().isoformat(),))
+
+
+def reminder_candidates(conn, now):
+    # Даты из восстановленной базы не должны запускать рассылку.
+    return conn.execute("""
+        SELECT vk_id, name FROM guests
+        WHERE agreement_given=1 AND registration_step=3 AND status='active'
+          AND last_activity >= (SELECT started_at FROM reminder_start WHERE id=1)
+          AND last_activity < ? AND (last_reminder IS NULL OR last_reminder < ?)
+    """, ((now - timedelta(days=7)).isoformat(), (now - timedelta(days=14)).isoformat())).fetchall()
+
+
 def remind_inactive_guests(vk, send_func):
-    """
-    Отправляет напоминания неактивным гостям.
-    Выбирает гостей, у которых не было активности 7 дней,
-    и которым не отправляли напоминание 14 дней.
-    
-    Args:
-        vk: Объект VK API
-        send_func (callable): Функция отправки сообщения
-    """
     now = datetime.now()
-    week_ago = (now - timedelta(days=7)).isoformat()
-    two_weeks_ago = (now - timedelta(days=14)).isoformat()
-    
-    db.cursor.execute('''
-        SELECT vk_id, name FROM guests 
-        WHERE (last_activity IS NULL OR last_activity < ?) 
-          AND (last_reminder IS NULL OR last_reminder < ?)
-    ''', (week_ago, two_weeks_ago))
-    
-    rows = db.cursor.fetchall()
-    
+    rows = reminder_candidates(db.conn, now)
     for vk_id, name in rows:
         msg = random.choice(REMINDER_MESSAGES).format(name=name or "Гость")
         try:
-            send_func(vk_id, msg)
-            db.cursor.execute(
-                "UPDATE guests SET last_reminder=? WHERE vk_id=?",
-                (now.isoformat(), vk_id)
-            )
-            db.conn.commit()
-            
-            now_str = now.strftime("%d.%m.%Y %H:%M:%S")
-            gs.update_guest_sheet(vk_id, last_reminder=now_str)
-            logger.info(f"📨 Напоминание отправлено гостю {vk_id}")
+            if not send_func(vk_id, msg):
+                continue
+            db.update_guest(vk_id, last_reminder=now.isoformat())
+            gs.update_guest_sheet(vk_id, last_reminder=now.strftime("%d.%m.%Y %H:%M:%S"))
         except Exception as e:
-            logger.error(f"❌ Не удалось отправить напоминание {vk_id}: {e}")
+            logger.error("Ошибка напоминания (%s)", type(e).__name__)
 
 
 def run_scheduler(vk, send_func):
@@ -122,7 +118,10 @@ def run_scheduler(vk, send_func):
     logger.info("⏰ Планировщик запущен: напоминания в 12:00, розыгрыши в воскресенье 20:00")
     
     while True:
-        schedule.run_pending()
+        try:
+            schedule.run_pending()
+        except Exception as e:
+            logger.error("Ошибка планировщика (%s)", type(e).__name__)
         time.sleep(60)
 
 
@@ -137,6 +136,7 @@ def start_scheduler(vk, send_func):
     Returns:
         threading.Thread: Поток планировщика
     """
+    init_reminders()
     thread = threading.Thread(target=run_scheduler, args=(vk, send_func), daemon=True)
     thread.start()
     logger.info("✅ Планировщик запущен в отдельном потоке")

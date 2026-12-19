@@ -39,15 +39,16 @@ from handlers_modules.utils import update_command_count, update_raffle_participa
 
 def send_message(vk, user_id, text, attachment=None, keyboard=None):
     try:
-        vk.messages.send(
+        return vk.messages.send(
             user_id=user_id,
             message=text,
-            random_id=random.randint(1, 2**31),
+            random_id=random.randint(1, 2**31 - 1),
             attachment=attachment,
             keyboard=keyboard.get_keyboard() if keyboard else None
         )
     except Exception as e:
-        logger.error(f"Ошибка отправки сообщения: {e}")
+        logger.error("Ошибка отправки VK (%s, код %s)", type(e).__name__, getattr(e, "code", "—"))
+        return None
 
 
 def handle_main_menu(vk, user_id, guest, message, send_func):
@@ -69,7 +70,7 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
             user_id,
             "👑 **АДМИН-МЕНЮ**\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            "📨 Рассылка – отправить сообщение всем гостям\n"
+            "📨 Рассылка – сообщение активным гостям с согласием\n"
             "📊 Статистика – бизнес-показатели\n"
             "🔍 Статус – состояние бота\n"
             "👥 Все гости – список ID гостей\n\n"
@@ -121,33 +122,7 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
     # КНОПКА "УДАЛИТЬ ГОСТЯ" (для админа)
     # ============================================================
     if message == '🗑️ Удалить гостя' and user_id in ADMIN_IDS:
-        send_func(user_id, "✍️ Напиши ID гостя для удаления (например, 123456789).")
-        return True
-
-    # ============================================================
-    # ОБРАБОТКА ВВОДА ID ДЛЯ УДАЛЕНИЯ ГОСТЯ (после нажатия кнопки)
-    # ============================================================
-    if user_id in ADMIN_IDS and message.isdigit():
-        # Проверяем, не ожидает ли админ удаление
-        target_id = int(message)
-        result_text = f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n🗑️ ГОСТЬ УДАЛЁН\n━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-        guest = db.get_guest(target_id)
-        if guest:
-            result_text += f"✅ ID: {target_id}\n"
-            result_text += f"👤 Имя: {guest[1]}\n"
-        else:
-            result_text += f"⚠️ ID: {target_id} не найден\n"
-        
-        db_result = db.delete_guest(target_id)
-        result_text += f"\n📊 Результат:\n"
-        result_text += f"   {'✅' if db_result else '❌'} База данных\n"
-        try:
-            sheets_result = gs.delete_guest_by_id(target_id)
-            result_text += f"   {'✅' if sheets_result else '❌'} Google Sheets\n"
-        except Exception as e:
-            result_text += f"   ❌ Google Sheets: {e}\n"
-        
-        send_func(user_id, result_text, keyboard=kb.get_admin_menu_keyboard())
+        send_func(user_id, "Для удаления из базы и Google Sheets введи /delete_guest и ID гостя. Пример команды — /delete_guest 123456789.")
         return True
 
     # ============================================================
@@ -171,7 +146,7 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
     # ЗАЯВКА НА ВИЗИТ (текст)
     # ============================================================
     if 'визит' in low_msg or 'заявка' in low_msg:
-        logger.info(f"✅ Заявка на визит от {user_id}, текст: '{message}'")
+        logger.info("Получена заявка на визит")
         return handle_visit_request(vk, user_id, guest, message, send_func)
 
     # ============================================================
@@ -267,6 +242,10 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
     # ============================================================
     if message == '🤵 Мастер/Бронь' or low_msg == '/book':
         name, phone = gs.get_today_master()
+        if name == 'Связь с создателем':
+            send_func(user_id, f"Расписание сейчас недоступно.\nСвязь с создателем — {phone}",
+                      keyboard=kb.get_main_keyboard(user_id))
+            return True
         text = (
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             "🤵 МАСТЕР / БРОНЬ\n"
@@ -360,7 +339,7 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
             "✍️ Или напишите создателю: https://vk.com/im?sel=57703251"
         )
 
-        db.cursor.execute("SELECT vk_id FROM guests")
+        db.cursor.execute("SELECT vk_id FROM guests WHERE agreement_given=1 AND status='active' AND registration_step=3")
         rows = db.cursor.fetchall()
         total = len(rows)
 
@@ -380,12 +359,14 @@ def handle_main_menu(vk, user_id, guest, message, send_func):
 
         for vk_id, in rows:
             try:
-                send_func(vk_id, text + signature)
-                success += 1
+                if send_func(vk_id, text + signature):
+                    success += 1
+                else:
+                    failed += 1
                 time.sleep(0.3)
             except Exception as e:
                 failed += 1
-                logger.error(f"Ошибка отправки гостю {vk_id}: {e}")
+                logger.error("Ошибка рассылки (%s)", type(e).__name__)
 
         send_func(
             user_id,

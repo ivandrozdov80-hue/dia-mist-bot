@@ -229,19 +229,11 @@ def handle_registration_step(vk, user_id, guest, message, send_func):
 
     phone = db.get_guest_column_value(guest, 'phone') if guest else ''
     
-    logger.info(f"📝 handle_registration_step: user={user_id}, reg_step={reg_step}, phone={phone}, message={message}")
+    logger.debug("Шаг регистрации %d", reg_step)
     
-    # Если уже есть телефон — регистрация пройдена (только для новых гостей)
-    if phone:
-        logger.info(f"📝 У гостя {user_id} уже есть телефон, пропускаем регистрацию")
-        return False
-
-    # ============================================================
-    # ШАГ 0 или 1: запрос телефона
-    # ============================================================
-    if reg_step == 0 or reg_step == 1:
-        # Если reg_step == 0 — переводим на шаг 1
-        if reg_step == 0:
+    # У части восстановленных анкет регистрация завершена без телефона.
+    if not phone:
+        if reg_step != 1:
             db.cursor.execute("UPDATE guests SET registration_step=1 WHERE vk_id=?", (user_id,))
             db.conn.commit()
             gs.update_guest_sheet(user_id, registration_step=1)
@@ -282,7 +274,6 @@ def handle_registration_step(vk, user_id, guest, message, send_func):
     # ШАГ 2: запрос даты рождения
     # ============================================================
     if reg_step == 2:
-        logger.info(f"🔍 Обработка даты рождения для {user_id}: {message}")
         
         # Пропуск даты
         if message.lower() in ('пропустить', 'skip', 'нет'):
@@ -304,7 +295,6 @@ def handle_registration_step(vk, user_id, guest, message, send_func):
         # Проверка формата даты
         if re.match(r'^\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})$', message):
             birth = message
-            logger.info(f"✅ Дата рождения сохранена: {birth}")
             send_func(
                 user_id,
                 f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"

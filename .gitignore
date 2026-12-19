@@ -219,3 +219,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 credentials.json
+
+# Local databases and runtime files
+/data/
+/logs/
+*.db
+*.db-*
+*.sqlite*
+.env.*
+*.pem
+*.key

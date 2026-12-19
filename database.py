@@ -1,22 +1,54 @@
-# database.py
-import sqlite3
-from datetime import datetime
+"""SQLite persistence for the VK listener and scheduler."""
+
+from datetime import datetime, timedelta
 import logging
-from config import FREE_HOOKAH_VISITS, PRIZES  # добавлен импорт PRIZES
-import random  # добавлен импорт random
+import os
+from pathlib import Path
+import random
+import sqlite3
+import threading
+
+from config import FREE_HOOKAH_VISITS, PRIZES
 
 logger = logging.getLogger(__name__)
 
+# The first 15 fields match Google Sheets A:O in both database layouts.
+GUEST_FIELDS = (
+    "vk_id", "name", "phone", "birth", "created_at", "visits", "level", "status",
+    "updated_at", "registration_step", "last_activity", "last_reminder",
+    "visits_in_cycle", "free_visit_available", "agreement_given",
+)
+
+
 class Database:
-    def __init__(self, db_path="bot_data.db"):
-        self.db_path = db_path
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+    def __init__(self, db_path=None):
+        require_data = db_path is None
+        if require_data:
+            folder = os.getenv("DATA_DIR") or Path(__file__).resolve().parent / "data"
+            db_path = Path(folder).resolve() / "bot_data.db"
+            if not db_path.is_file():
+                raise FileNotFoundError(f"Отсутствует база гостей {db_path}")
+        self.db_path = str(db_path)
+        # mode=rw also protects against a missing mount between the check and open.
+        target = db_path.as_uri() + "?mode=rw" if require_data else self.db_path
+        self.conn = sqlite3.connect(target, uri=require_data, timeout=10)
         self.conn.row_factory = sqlite3.Row
         self.cursor = self.conn.cursor()
-        self._init_db()
+        try:
+            self.conn.execute("PRAGMA trusted_schema = OFF")
+            if require_data:
+                if self.conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("Повреждена база гостей")
+                if not self.conn.execute("SELECT 1 FROM guests LIMIT 1").fetchone():
+                    raise sqlite3.DatabaseError("Таблица гостей пуста")
+            self._init_db()
+        except Exception:
+            self.conn.close()
+            raise
 
     def _init_db(self):
         with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             self.cursor.execute("""
                 CREATE TABLE IF NOT EXISTS guests (
                     vk_id INTEGER PRIMARY KEY,
@@ -47,6 +79,7 @@ class Database:
                     code INTEGER PRIMARY KEY,
                     vk_id INTEGER,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    expires_at TEXT,
                     used INTEGER DEFAULT 0
                 )
             """)
@@ -56,6 +89,7 @@ class Database:
                     prize TEXT,
                     status TEXT DEFAULT 'active',
                     winner_id INTEGER,
+                    end_at TEXT,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -66,53 +100,53 @@ class Database:
                     PRIMARY KEY (raffle_id, vk_id)
                 )
             """)
-        self._migrate()
+            self._migrate()
+
+    def _columns(self, table):
+        return [r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")]
 
     def _migrate(self):
-        """Автоматически добавляет недостающие колонки в существующую таблицу."""
-        try:
-            columns = [row[1] for row in self.cursor.execute("PRAGMA table_info(guests)").fetchall()]
-            if 'agreement_given' not in columns:
-                self.cursor.execute("ALTER TABLE guests ADD COLUMN agreement_given INTEGER DEFAULT 0")
-                logger.info("✅ Добавлена колонка agreement_given")
-            if 'awaiting_review' not in columns:
-                self.cursor.execute("ALTER TABLE guests ADD COLUMN awaiting_review INTEGER DEFAULT 0")
-                logger.info("✅ Добавлена колонка awaiting_review")
-            if 'last_request_time' not in columns:
-                self.cursor.execute("ALTER TABLE guests ADD COLUMN last_request_time TEXT")
-                logger.info("✅ Добавлена колонка last_request_time")
-            
-            # ИСПРАВЛЕНИЕ: Миграция для таблицы розыгрышей
-            try:
-                raffle_columns = [row[1] for row in self.cursor.execute("PRAGMA table_info(raffles)").fetchall()]
-                if 'raffle_id' not in raffle_columns:
-                    logger.info("🔄 Обнаружена старая таблица raffles. Полностью пересоздаю...")
-                    self.cursor.execute("DROP TABLE IF EXISTS raffles")
-                    self.cursor.execute("""
-                        CREATE TABLE raffles (
-                            raffle_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            prize TEXT,
-                            status TEXT DEFAULT 'active',
-                            winner_id INTEGER,
-                            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-                        )
-                    """)
-                    self.cursor.execute("DROP TABLE IF EXISTS raffle_participants")  # пересоздаём и связанную таблицу
-                    self.cursor.execute("""
-                        CREATE TABLE raffle_participants (
-                            raffle_id INTEGER,
-                            vk_id INTEGER,
-                            PRIMARY KEY (raffle_id, vk_id)
-                        )
-                    """)
-                    self.conn.commit()
-                    logger.info("✅ Таблица raffles успешно пересоздана!")
-            except Exception as e:
-                logger.error(f"Ошибка миграции raffles: {e}")
-                
-            self.conn.commit()
-        except Exception as e:
-            logger.error(f"Ошибка миграции: {e}")
+        # Preserve the August data, including unique participant pairs and code expiry.
+        renames = [
+            ("raffles", "id", "raffle_id"),
+            ("raffle_participants", "user_id", "vk_id"),
+            ("visit_codes", "guest_id", "vk_id"),
+            ("visit_codes", "generated_at", "created_at"),
+        ]
+        for table, old, new in renames:
+            columns = self._columns(table)
+            if new not in columns:
+                if old not in columns:
+                    raise sqlite3.DatabaseError(f"Отсутствует поле {table}.{new}")
+                self.conn.execute(f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}")
+
+        additions = {
+            "guests": {
+                "agreement_given": "INTEGER DEFAULT 0",
+                "awaiting_review": "INTEGER DEFAULT 0",
+                "last_request_time": "TEXT",
+                "command_counts": "TEXT DEFAULT '{}'",
+                "raffle_participations": "INTEGER DEFAULT 0",
+                "free_visits_used": "INTEGER DEFAULT 0",
+                "cycles_completed": "INTEGER DEFAULT 0",
+            },
+            "raffles": {"end_at": "TEXT"},
+            "visit_codes": {"expires_at": "TEXT"},
+        }
+        for table, fields in additions.items():
+            columns = self._columns(table)
+            for name, spec in fields.items():
+                if name not in columns:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {spec}")
+        self.conn.execute("""
+            UPDATE visit_codes SET expires_at = datetime(created_at, '+1 hour')
+            WHERE expires_at IS NULL AND created_at IS NOT NULL
+        """)
+        columns = self._columns("guests")
+        if not set(GUEST_FIELDS).issubset(columns):
+            raise sqlite3.DatabaseError("Неполная схема таблицы гостей")
+        self.guest_columns = GUEST_FIELDS + tuple(c for c in columns if c not in GUEST_FIELDS)
+        self.guest_select = ", ".join(f'"{c}"' for c in self.guest_columns)
 
     # ==================== ГОСТИ ====================
     def add_guest(self, vk_id, name):
@@ -128,15 +162,15 @@ class Database:
             return False
 
     def get_guest(self, vk_id):
-        self.cursor.execute("SELECT * FROM guests WHERE vk_id = ?", (vk_id,))
-        row = self.cursor.fetchone()
-        if row:
-            return tuple(row)
-        return None
+        return self.conn.execute(
+            f"SELECT {self.guest_select} FROM guests WHERE vk_id = ?", (vk_id,)
+        ).fetchone()
 
     def update_guest(self, vk_id, **kwargs):
         if not kwargs:
             return False
+        if not set(kwargs).issubset(self.guest_columns):
+            raise ValueError("Неизвестная колонка в таблице гостей")
         set_clause = ", ".join([f"{k} = ?" for k in kwargs.keys()])
         values = list(kwargs.values()) + [vk_id]
         with self.conn:
@@ -149,9 +183,7 @@ class Database:
         return self.cursor.rowcount > 0
 
     def get_all_guests(self):
-        self.cursor.execute("SELECT * FROM guests")
-        rows = self.cursor.fetchall()
-        return [tuple(r) for r in rows]
+        return self.conn.execute(f"SELECT {self.guest_select} FROM guests").fetchall()
 
     def update_activity(self, vk_id):
         now = datetime.now().isoformat()
@@ -198,31 +230,28 @@ class Database:
         return (self.get_guest_column_value(guest, 'visits_in_cycle'), self.get_guest_column_value(guest, 'free_visit_available'))
 
     def get_guest_column_value(self, guest, column_name):
-        """Возвращает значение колонки по имени, ища его в кортеже гостя."""
-        try:
-            # Получаем список колонок из таблицы
-            cols = [row[1] for row in self.cursor.execute("PRAGMA table_info(guests)").fetchall()]
-            if column_name in cols:
-                idx = cols.index(column_name)
-                return guest[idx] if idx < len(guest) else 0
-        except Exception as e:
-            logger.error(f"Ошибка получения колонки {column_name}: {e}")
-        return 0
+        if guest is None or column_name not in self.guest_columns:
+            return 0
+        if isinstance(guest, sqlite3.Row):
+            return guest[column_name]
+        index = self.guest_columns.index(column_name)
+        return guest[index] if index < len(guest) else 0
 
-    # ==================== КОДЫ ВИЗИТОВ ====================
     def add_code(self, code, vk_id):
+        now = datetime.now()
+        expires = now + timedelta(hours=1)
         with self.conn:
-            self.cursor.execute("""
-                INSERT INTO visit_codes (code, vk_id, created_at, used)
-                VALUES (?, ?, ?, 0)
-            """, (code, vk_id, datetime.now().isoformat()))
+            self.conn.execute("""
+                INSERT INTO visit_codes (code, vk_id, created_at, expires_at, used)
+                VALUES (?, ?, ?, ?, 0)
+            """, (code, vk_id, now.isoformat(), expires.isoformat()))
 
     def get_valid_code(self, code):
-        self.cursor.execute("SELECT code, vk_id FROM visit_codes WHERE code = ? AND used = 0", (code,))
-        row = self.cursor.fetchone()
-        if row:
-            return (row[0], row[1])
-        return None
+        row = self.conn.execute("""
+            SELECT code, vk_id FROM visit_codes
+            WHERE code = ? AND used = 0 AND julianday(expires_at) > julianday(?)
+        """, (code, datetime.now().isoformat())).fetchone()
+        return tuple(row) if row is not None else None
 
     def mark_code_used(self, code):
         with self.conn:
@@ -250,7 +279,7 @@ class Database:
         return self.cursor.lastrowid
 
     def get_active_raffle(self):
-        self.cursor.execute("SELECT raffle_id, prize FROM raffles WHERE status = 'active' LIMIT 1")
+        self.cursor.execute("SELECT raffle_id, prize FROM raffles WHERE status = 'active' ORDER BY raffle_id DESC LIMIT 1")
         row = self.cursor.fetchone()
         if row:
             return (row[0], row[1])
@@ -276,114 +305,96 @@ class Database:
     def finish_raffle(self, raffle_id, winner_id):
         with self.conn:
             self.cursor.execute("""
-                UPDATE raffles SET status = 'finished', winner_id = ? WHERE raffle_id = ?
-            """, (winner_id, raffle_id))
+                UPDATE raffles SET status = 'finished', winner_id = ?, end_at = ?
+                WHERE raffle_id = ? AND status = 'active'
+            """, (winner_id, datetime.now().isoformat(), raffle_id))
 
     def close(self):
         self.conn.close()
 
 
-# ============================================================
-# МОДУЛЬНЫЕ ФУНКЦИИ-ОБЕРТКИ (для совместимости с main.py)
-# ============================================================
+# The scheduler and VK listener must not share a cursor or a transaction.
+_thread = threading.local()
+_thread.db = Database()
+
+
+def _current():
+    if not hasattr(_thread, "db"):
+        _thread.db = Database()
+    return _thread.db
+
+
+def __getattr__(name):
+    if name in {"conn", "cursor"}:
+        return getattr(_current(), name)
+    raise AttributeError(name)
+
+
 def get_guest(vk_id):
-    db = Database()
-    return db.get_guest(vk_id)
+    return _current().get_guest(vk_id)
 
 def add_guest(vk_id, name):
-    db = Database()
-    return db.add_guest(vk_id, name)
+    return _current().add_guest(vk_id, name)
 
 def update_guest(vk_id, **kwargs):
-    db = Database()
-    return db.update_guest(vk_id, **kwargs)
+    return _current().update_guest(vk_id, **kwargs)
 
 def delete_guest(vk_id):
-    db = Database()
-    return db.delete_guest(vk_id)
+    return _current().delete_guest(vk_id)
 
 def get_all_guests():
-    db = Database()
-    return db.get_all_guests()
+    return _current().get_all_guests()
 
 def update_activity(vk_id):
-    db = Database()
-    return db.update_activity(vk_id)
+    return _current().update_activity(vk_id)
 
 def get_last_request_time(vk_id):
-    db = Database()
-    return db.get_last_request_time(vk_id)
+    return _current().get_last_request_time(vk_id)
 
 def update_last_request_time(vk_id):
-    db = Database()
-    return db.update_last_request_time(vk_id)
+    return _current().update_last_request_time(vk_id)
 
 def use_free_visit(vk_id):
-    db = Database()
-    return db.use_free_visit(vk_id)
+    return _current().use_free_visit(vk_id)
 
 def increment_cycle(vk_id):
-    db = Database()
-    return db.increment_cycle(vk_id)
+    return _current().increment_cycle(vk_id)
 
 def get_cycle_info(vk_id):
-    db = Database()
-    return db.get_cycle_info(vk_id)
+    return _current().get_cycle_info(vk_id)
 
 def add_code(code, vk_id):
-    db = Database()
-    return db.add_code(code, vk_id)
+    return _current().add_code(code, vk_id)
 
 def get_valid_code(code):
-    db = Database()
-    return db.get_valid_code(code)
+    return _current().get_valid_code(code)
 
 def mark_code_used(code):
-    db = Database()
-    return db.mark_code_used(code)
+    return _current().mark_code_used(code)
 
 def set_awaiting_review(vk_id, awaiting):
-    db = Database()
-    return db.set_awaiting_review(vk_id, awaiting)
+    return _current().set_awaiting_review(vk_id, awaiting)
 
 def get_awaiting_review(vk_id):
-    db = Database()
-    return db.get_awaiting_review(vk_id)
+    return _current().get_awaiting_review(vk_id)
 
 def create_raffle(prize=None):
-    db = Database()
-    return db.create_raffle(prize)
+    return _current().create_raffle(prize)
 
 def get_active_raffle():
-    db = Database()
-    return db.get_active_raffle()
+    return _current().get_active_raffle()
 
 def get_raffle_participants(raffle_id):
-    db = Database()
-    return db.get_raffle_participants(raffle_id)
+    return _current().get_raffle_participants(raffle_id)
 
 def add_raffle_participant(raffle_id, vk_id):
-    db = Database()
-    return db.add_raffle_participant(raffle_id, vk_id)
+    return _current().add_raffle_participant(raffle_id, vk_id)
 
 def is_raffle_participant(raffle_id, vk_id):
-    db = Database()
-    return db.is_raffle_participant(raffle_id, vk_id)
+    return _current().is_raffle_participant(raffle_id, vk_id)
 
 def finish_raffle(raffle_id, winner_id):
-    db = Database()
-    return db.finish_raffle(raffle_id, winner_id)
+    return _current().finish_raffle(raffle_id, winner_id)
 
 def get_guest_column_value(guest, column_name):
-    """
-    Возвращает значение колонки по имени для гостя (кортежа).
-    Использует глобальный экземпляр базы данных.
-    """
-    return _global_db.get_guest_column_value(guest, column_name)
-
-# ============================================================
-# ГЛОБАЛЬНЫЙ ИНСТАНС ДЛЯ СОВМЕСТИМОСТИ С main.py (db.conn, db.cursor)
-# ============================================================
-_global_db = Database()
-conn = _global_db.conn
-cursor = _global_db.cursor
+    return _current().get_guest_column_value(guest, column_name)

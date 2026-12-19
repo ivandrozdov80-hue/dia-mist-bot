@@ -17,7 +17,7 @@ if not VK_TOKEN or not GROUP_ID:
     raise ValueError("Ошибка: VK_TOKEN и VK_GROUP_ID должны быть заданы в .env")
 
 CRED_FILE = 'credentials.json'
-SHEET_URL = 'https://docs.google.com/spreadsheets/d/1BS-h_Oq70P2G9cTR5K7yUS8KadkUpcH9ymrMKx-NYIo/edit?gid=0#gid=0'
+SHEET_URL = os.environ['SHEET_URL']
 
 # ===== 99 УРОВНЕЙ =====
 MAX_VISITS = 1500

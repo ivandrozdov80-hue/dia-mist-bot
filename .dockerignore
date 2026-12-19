@@ -1,0 +1,14 @@
+data/
+logs/
+*.db
+*.db-*
+*.sqlite*
+*.env
+.env.*
+*.json
+*.pem
+*.key
+*.zip
+__pycache__/
+*.pyc
+.git/
