@@ -348,6 +348,7 @@ def run_bot():
             continue
 
 if __name__ == "__main__":
+    import backup_cloud
     import db_backup
-    db_backup.start(db_file)
+    db_backup.start(db_file, on_snapshot=backup_cloud.submit)
     run_bot()
