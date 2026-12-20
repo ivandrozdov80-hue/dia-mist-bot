@@ -348,4 +348,6 @@ def run_bot():
             continue
 
 if __name__ == "__main__":
+    import db_backup
+    db_backup.start(db_file)
     run_bot()
